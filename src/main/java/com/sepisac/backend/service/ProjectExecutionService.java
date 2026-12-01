@@ -49,6 +49,7 @@ public class ProjectExecutionService {
     private final UserRepository userRepository;
     private final PurchaseOrderService purchaseOrderService;
     private final QuotationLaborRequirementRepository quotationLaborRequirementRepository;
+    private final InvoiceService invoiceService;
 
     @Autowired
     public ProjectExecutionService(
@@ -64,7 +65,8 @@ public class ProjectExecutionService {
             ProjectInventoryConsumptionRepository projectInventoryConsumptionRepository,
             @Autowired(required = false) UserRepository userRepository,
             @Autowired(required = false) @org.springframework.context.annotation.Lazy PurchaseOrderService purchaseOrderService,
-            @Autowired(required = false) QuotationLaborRequirementRepository quotationLaborRequirementRepository) {
+            @Autowired(required = false) QuotationLaborRequirementRepository quotationLaborRequirementRepository,
+            @Autowired(required = false) InvoiceService invoiceService) {
         this.projectRepository = projectRepository;
         this.quotationRepository = quotationRepository;
         this.quotationDetailRepository = quotationDetailRepository;
@@ -78,6 +80,28 @@ public class ProjectExecutionService {
         this.userRepository = userRepository;
         this.purchaseOrderService = purchaseOrderService;
         this.quotationLaborRequirementRepository = quotationLaborRequirementRepository;
+        this.invoiceService = invoiceService;
+    }
+
+    public ProjectExecutionService(
+            ProjectRepository projectRepository,
+            QuotationRepository quotationRepository,
+            QuotationDetailRepository quotationDetailRepository,
+            InventoryItemRepository inventoryItemRepository,
+            InventoryMovementRepository inventoryMovementRepository,
+            MachineryEquipmentRepository machineryEquipmentRepository,
+            EmployeeRepository employeeRepository,
+            ProjectAssignmentRepository projectAssignmentRepository,
+            ProjectMachineryAssignmentRepository projectMachineryAssignmentRepository,
+            ProjectInventoryConsumptionRepository projectInventoryConsumptionRepository,
+            UserRepository userRepository,
+            PurchaseOrderService purchaseOrderService,
+            QuotationLaborRequirementRepository quotationLaborRequirementRepository) {
+        this(projectRepository, quotationRepository, quotationDetailRepository, inventoryItemRepository,
+             inventoryMovementRepository, machineryEquipmentRepository, employeeRepository,
+             projectAssignmentRepository, projectMachineryAssignmentRepository,
+             projectInventoryConsumptionRepository, userRepository, purchaseOrderService,
+             quotationLaborRequirementRepository, null);
     }
 
     public ProjectExecutionService(
@@ -96,7 +120,7 @@ public class ProjectExecutionService {
         this(projectRepository, quotationRepository, quotationDetailRepository, inventoryItemRepository,
              inventoryMovementRepository, machineryEquipmentRepository, employeeRepository,
              projectAssignmentRepository, projectMachineryAssignmentRepository,
-             projectInventoryConsumptionRepository, userRepository, purchaseOrderService, null);
+             projectInventoryConsumptionRepository, userRepository, purchaseOrderService, null, null);
     }
 
     public ProjectExecutionService(
@@ -114,7 +138,7 @@ public class ProjectExecutionService {
         this(projectRepository, quotationRepository, quotationDetailRepository, inventoryItemRepository,
              inventoryMovementRepository, machineryEquipmentRepository, employeeRepository,
              projectAssignmentRepository, projectMachineryAssignmentRepository,
-             projectInventoryConsumptionRepository, userRepository, null, null);
+             projectInventoryConsumptionRepository, userRepository, null, null, null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -155,6 +179,7 @@ public class ProjectExecutionService {
         ProjectEntity project = projectRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Proyecto no encontrado con ID: " + id));
 
+        String previousStatus = project.getStatus();
         String targetStatus = updateDTO.getStatus() != null ? updateDTO.getStatus().trim().toUpperCase() : "";
         if ("EN PROGRESO".equals(targetStatus)) {
             targetStatus = "EN_PROCESO";
@@ -163,12 +188,15 @@ public class ProjectExecutionService {
             throw new IllegalArgumentException("Estado no permitido: " + updateDTO.getStatus() + ". Permitidos: " + ALLOWED_STATUSES);
         }
 
-        if (!isInProgressStatus(project.getStatus()) && isInProgressStatus(targetStatus)) {
+        if (!isInProgressStatus(previousStatus) && isInProgressStatus(targetStatus)) {
             validateProjectReadyToStart(project);
         }
 
         project.setStatus(targetStatus);
         ProjectEntity updated = projectRepository.save(project);
+        if (!isCompletedStatus(previousStatus) && isCompletedStatus(targetStatus) && invoiceService != null) {
+            invoiceService.createInvoiceForCompletedProject(updated);
+        }
         return mapToProjectDTO(updated);
     }
 
@@ -615,6 +643,13 @@ public class ProjectExecutionService {
         }
         String norm = status.trim().toUpperCase();
         return "EN_PROCESO".equals(norm) || "EN PROGRESO".equals(norm);
+    }
+
+    private boolean isCompletedStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+        return "COMPLETADO".equals(status.trim().toUpperCase());
     }
 
     private void validateTenantAccess(ProjectEntity project, UserPrincipal currentUser) {

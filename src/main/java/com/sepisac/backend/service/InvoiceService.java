@@ -11,11 +11,15 @@ import com.sepisac.backend.exception.ResourceNotFoundException;
 import com.sepisac.backend.model.*;
 import com.sepisac.backend.repository.*;
 import com.sepisac.backend.security.UserPrincipal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,11 +31,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
 public class InvoiceService {
+
+    private static final Logger log = LoggerFactory.getLogger(InvoiceService.class);
 
     private final InvoiceRepository invoiceRepository;
     private final InvoicePaymentRepository invoicePaymentRepository;
@@ -100,6 +107,89 @@ public class InvoiceService {
         }
 
         return mapToInvoiceDTO(savedInvoice, BigDecimal.ZERO);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Optional<InvoiceResponseDTO> createInvoiceForCompletedProject(ProjectEntity project) {
+        if (project == null || project.getCompany() == null || project.getQuotation() == null) {
+            log.warn("No se pudo generar factura automática: proyecto, empresa o cotización nulos.");
+            return Optional.empty();
+        }
+
+        QuotationEntity quotation = project.getQuotation();
+        if (!"APROBADA".equalsIgnoreCase(quotation.getStatus())) {
+            log.warn("Omitiendo facturación automática para proyecto {}: la cotización {} no está APROBADA (estado actual: {}).",
+                    project.getCode(), quotation.getQuotationNumber(), quotation.getStatus());
+            return Optional.empty();
+        }
+
+        if (project.getId() != null) {
+            List<InvoiceEntity> projectInvoices = invoiceRepository.findByProjectId(project.getId());
+            if (projectInvoices != null && projectInvoices.stream()
+                    .anyMatch(inv -> inv != null && !"ANULADA".equalsIgnoreCase(inv.getPaymentStatus()))) {
+                return Optional.empty();
+            }
+        }
+
+        List<InvoiceEntity> quotationInvoices = invoiceRepository.findByQuotationId(quotation.getId());
+        if (quotationInvoices != null) {
+            Optional<InvoiceEntity> activeQuotationInvoice = quotationInvoices.stream()
+                    .filter(inv -> inv != null && !"ANULADA".equalsIgnoreCase(inv.getPaymentStatus()))
+                    .findFirst();
+            if (activeQuotationInvoice.isPresent()) {
+                InvoiceEntity existing = activeQuotationInvoice.get();
+                if (existing.getProject() == null) {
+                    existing.setProject(project);
+                    invoiceRepository.save(existing);
+                }
+                return Optional.empty();
+            }
+        }
+
+        String suffixBase = (quotation.getQuotationNumber() != null && !quotation.getQuotationNumber().isBlank())
+                ? quotation.getQuotationNumber()
+                : project.getCode();
+        String invoiceNumber = "FAC-" + suffixBase;
+        if (invoiceRepository.existsByCompanyIdAndInvoiceNumber(project.getCompany().getId(), invoiceNumber)) {
+            invoiceNumber = invoiceNumber + "-" + UUID.randomUUID().toString().substring(0, 5).toUpperCase();
+        }
+
+        InvoiceEntity invoice = new InvoiceEntity();
+        invoice.setCompany(project.getCompany());
+        invoice.setQuotation(quotation);
+        invoice.setProject(project);
+        invoice.setInvoiceNumber(invoiceNumber);
+        invoice.setCurrency(quotation.getCurrency() != null ? quotation.getCurrency() : "PEN");
+        invoice.setTotalAmount(quotation.getTotalAmount() != null ? quotation.getTotalAmount() : BigDecimal.ZERO);
+        invoice.setPaymentStatus("PENDIENTE");
+        invoice.setIssueDate(LocalDate.now());
+        invoice.setDueDate(LocalDate.now().plusDays(30));
+        invoice.setIsDeleted(false);
+
+        InvoiceEntity savedInvoice = invoiceRepository.save(invoice);
+
+        if (auditLogService != null) {
+            UserPrincipal currentUser = resolveCurrentUser();
+            UUID actorId = currentUser != null ? currentUser.getId() : null;
+            auditLogService.log(
+                    savedInvoice.getCompany().getId(),
+                    actorId,
+                    "INVOICE_CREATED",
+                    "FINANCE",
+                    "Factura generada automáticamente al completar proyecto " + project.getCode() + ": "
+                            + savedInvoice.getInvoiceNumber() + " por monto " + savedInvoice.getTotalAmount()
+            );
+        }
+
+        return Optional.of(mapToInvoiceDTO(savedInvoice, BigDecimal.ZERO));
+    }
+
+    private UserPrincipal resolveCurrentUser() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof UserPrincipal userPrincipal) {
+            return userPrincipal;
+        }
+        return null;
     }
 
     @Transactional(readOnly = true)

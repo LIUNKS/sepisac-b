@@ -23,6 +23,8 @@ public interface InvoiceRepository extends JpaRepository<InvoiceEntity, UUID> {
 
     List<InvoiceEntity> findByQuotationId(UUID quotationId);
 
+    List<InvoiceEntity> findByProjectId(UUID projectId);
+
     List<InvoiceEntity> findByCompanyIdAndPaymentStatus(UUID companyId, String paymentStatus);
 
     List<InvoiceEntity> findByPaymentStatus(String paymentStatus);
