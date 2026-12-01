@@ -68,6 +68,9 @@ class ProjectExecutionServiceTest {
     @Mock
     private PurchaseOrderService purchaseOrderService;
 
+    @Mock
+    private InvoiceService invoiceService;
+
     @InjectMocks
     private ProjectExecutionService projectExecutionService;
 
@@ -228,6 +231,7 @@ class ProjectExecutionServiceTest {
 
             assertThat(result.getStatus()).isEqualTo("EN_PROCESO");
             verify(projectRepository).save(testProject);
+            verify(invoiceService, never()).createInvoiceForCompletedProject(any());
         }
 
         @Test
@@ -293,6 +297,7 @@ class ProjectExecutionServiceTest {
 
             assertThat(result.getStatus()).isEqualTo("EN_PROCESO");
             verify(projectRepository).save(testProject);
+            verify(invoiceService, never()).createInvoiceForCompletedProject(any());
         }
 
         @Test
@@ -304,6 +309,35 @@ class ProjectExecutionServiceTest {
             assertThatThrownBy(() -> projectExecutionService.updateProjectStatus(projectId, dto))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("Estado no permitido");
+        }
+
+        @Test
+        @DisplayName("Debe generar factura automáticamente al transicionar de EN_PROCESO a COMPLETADO")
+        void shouldTriggerAutoInvoiceWhenTransitioningToCompletado() {
+            testProject.setStatus("EN_PROCESO");
+            when(projectRepository.findById(projectId)).thenReturn(Optional.of(testProject));
+            when(projectRepository.save(any(ProjectEntity.class))).thenAnswer(i -> i.getArgument(0));
+
+            ProjectStatusUpdateDTO dto = new ProjectStatusUpdateDTO("COMPLETADO");
+            ProjectResponseDTO result = projectExecutionService.updateProjectStatus(projectId, dto);
+
+            assertThat(result.getStatus()).isEqualTo("COMPLETADO");
+            verify(projectRepository).save(testProject);
+            verify(invoiceService).createInvoiceForCompletedProject(testProject);
+        }
+
+        @Test
+        @DisplayName("No debe volver a generar factura si el proyecto ya estaba en estado COMPLETADO")
+        void shouldNotTriggerAutoInvoiceWhenAlreadyCompletado() {
+            testProject.setStatus("COMPLETADO");
+            when(projectRepository.findById(projectId)).thenReturn(Optional.of(testProject));
+            when(projectRepository.save(any(ProjectEntity.class))).thenAnswer(i -> i.getArgument(0));
+
+            ProjectStatusUpdateDTO dto = new ProjectStatusUpdateDTO("COMPLETADO");
+            ProjectResponseDTO result = projectExecutionService.updateProjectStatus(projectId, dto);
+
+            assertThat(result.getStatus()).isEqualTo("COMPLETADO");
+            verify(invoiceService, never()).createInvoiceForCompletedProject(any());
         }
     }
 
