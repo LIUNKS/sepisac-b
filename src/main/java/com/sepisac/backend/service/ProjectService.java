@@ -30,21 +30,32 @@ public class ProjectService {
     private final CompanyRepository companyRepository;
     private final QuotationRepository quotationRepository;
     private final ProjectExecutionService projectExecutionService;
+    private final InvoiceService invoiceService;
 
     @Autowired
     public ProjectService(
             ProjectRepository projectRepository,
             CompanyRepository companyRepository,
             QuotationRepository quotationRepository,
-            @Autowired(required = false) ProjectExecutionService projectExecutionService) {
+            @Autowired(required = false) ProjectExecutionService projectExecutionService,
+            @Autowired(required = false) InvoiceService invoiceService) {
         this.projectRepository = projectRepository;
         this.companyRepository = companyRepository;
         this.quotationRepository = quotationRepository;
         this.projectExecutionService = projectExecutionService;
+        this.invoiceService = invoiceService;
+    }
+
+    public ProjectService(
+            ProjectRepository projectRepository,
+            CompanyRepository companyRepository,
+            QuotationRepository quotationRepository,
+            ProjectExecutionService projectExecutionService) {
+        this(projectRepository, companyRepository, quotationRepository, projectExecutionService, null);
     }
 
     public ProjectService(ProjectRepository projectRepository, CompanyRepository companyRepository, QuotationRepository quotationRepository) {
-        this(projectRepository, companyRepository, quotationRepository, null);
+        this(projectRepository, companyRepository, quotationRepository, null, null);
     }
 
     @Transactional(readOnly = true)
@@ -117,6 +128,9 @@ public class ProjectService {
         }
 
         ProjectEntity savedProject = projectRepository.save(project);
+        if (isCompletedStatus(targetStatus) && invoiceService != null) {
+            invoiceService.createInvoiceForCompletedProject(savedProject);
+        }
         return mapToDTO(savedProject);
     }
 
@@ -125,6 +139,7 @@ public class ProjectService {
         ProjectEntity project = projectRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Proyecto no encontrado con ID: " + id));
 
+        String previousStatus = project.getStatus();
         if (updateDTO.getTitle() != null) project.setTitle(updateDTO.getTitle());
         if (updateDTO.getDescription() != null) project.setDescription(updateDTO.getDescription());
         if (updateDTO.getStatus() != null && !updateDTO.getStatus().trim().isEmpty()) {
@@ -139,6 +154,9 @@ public class ProjectService {
         if (updateDTO.getClientName() != null) project.setClientName(updateDTO.getClientName());
 
         ProjectEntity updatedProject = projectRepository.save(project);
+        if (!isCompletedStatus(previousStatus) && isCompletedStatus(updatedProject.getStatus()) && invoiceService != null) {
+            invoiceService.createInvoiceForCompletedProject(updatedProject);
+        }
         return mapToDTO(updatedProject);
     }
 
@@ -156,6 +174,13 @@ public class ProjectService {
         }
         String norm = status.trim().toUpperCase();
         return "EN_PROCESO".equals(norm) || "EN PROGRESO".equals(norm);
+    }
+
+    private boolean isCompletedStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+        return "COMPLETADO".equals(status.trim().toUpperCase());
     }
 
     @Transactional

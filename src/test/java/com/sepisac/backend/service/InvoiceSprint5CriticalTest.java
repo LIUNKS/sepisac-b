@@ -11,17 +11,21 @@ import com.sepisac.backend.exception.ResourceNotFoundException;
 import com.sepisac.backend.model.*;
 import com.sepisac.backend.repository.*;
 import com.sepisac.backend.security.UserPrincipal;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -114,6 +118,11 @@ class InvoiceSprint5CriticalTest {
                 UUID.randomUUID(), "admin@tenantb.com", "adminB", "secret",
                 tenantBId, List.of(new SimpleGrantedAuthority("ROLE_ADMIN_EMPRESA")), true
         );
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Nested
@@ -324,6 +333,121 @@ class InvoiceSprint5CriticalTest {
             assertThatThrownBy(() -> invoiceService.cancelInvoice(invoiceId, "Motivo", userTenantA))
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessageContaining("pagos registrados");
+        }
+    }
+
+    @Nested
+    @DisplayName("Facturación Automática al Completar Proyecto")
+    class AutoInvoiceOnProjectCompletionTests {
+
+        private ProjectEntity completedProject;
+
+        @BeforeEach
+        void setUpProject() {
+            completedProject = new ProjectEntity();
+            completedProject.setId(UUID.randomUUID());
+            completedProject.setCompany(companyTenantA);
+            completedProject.setQuotation(testQuotation);
+            completedProject.setCode("PRJ-COT-2026-099");
+            completedProject.setTitle("Mantenimiento de Motores - Minera Cerro Verde");
+            completedProject.setClientName("Minera Cerro Verde");
+            completedProject.setStatus("COMPLETADO");
+        }
+
+        @Test
+        @DisplayName("Debe generar factura PENDIENTE vinculada al proyecto y cotización al completar proyecto")
+        void shouldCreateInvoiceForCompletedProject() {
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(userTenantA, null, userTenantA.getAuthorities())
+            );
+            when(invoiceRepository.findByProjectId(completedProject.getId())).thenReturn(Collections.emptyList());
+            when(invoiceRepository.findByQuotationId(quotationId)).thenReturn(Collections.emptyList());
+            when(invoiceRepository.existsByCompanyIdAndInvoiceNumber(tenantAId, "FAC-COT-2026-099")).thenReturn(false);
+            when(invoiceRepository.save(any(InvoiceEntity.class))).thenAnswer(inv -> {
+                InvoiceEntity entity = inv.getArgument(0);
+                entity.setId(UUID.randomUUID());
+                return entity;
+            });
+
+            Optional<InvoiceResponseDTO> result = invoiceService.createInvoiceForCompletedProject(completedProject);
+
+            assertThat(result).isPresent();
+            InvoiceResponseDTO dto = result.get();
+            assertThat(dto.getProjectId()).isEqualTo(completedProject.getId());
+            assertThat(dto.getQuotationId()).isEqualTo(quotationId);
+            assertThat(dto.getTotalAmount()).isEqualByComparingTo(new BigDecimal("1000.00"));
+            assertThat(dto.getCurrency()).isEqualTo("PEN");
+            assertThat(dto.getPaymentStatus()).isEqualTo("PENDIENTE");
+            assertThat(dto.getInvoiceNumber()).isEqualTo("FAC-COT-2026-099");
+
+            ArgumentCaptor<InvoiceEntity> captor = ArgumentCaptor.forClass(InvoiceEntity.class);
+            verify(invoiceRepository).save(captor.capture());
+            assertThat(captor.getValue().getProject()).isEqualTo(completedProject);
+            assertThat(captor.getValue().getQuotation()).isEqualTo(testQuotation);
+
+            verify(auditLogService).log(eq(tenantAId), eq(userIdA), eq("INVOICE_CREATED"), eq("FINANCE"), anyString());
+        }
+
+        @Test
+        @DisplayName("No debe duplicar factura si el proyecto ya tiene una factura activa")
+        void shouldNotDuplicateWhenActiveInvoiceExistsForProject() {
+            testInvoice.setProject(completedProject);
+            testInvoice.setPaymentStatus("PENDIENTE");
+            when(invoiceRepository.findByProjectId(completedProject.getId())).thenReturn(List.of(testInvoice));
+
+            Optional<InvoiceResponseDTO> result = invoiceService.createInvoiceForCompletedProject(completedProject);
+
+            assertThat(result).isEmpty();
+            verify(invoiceRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("No debe duplicar si la cotización ya tiene factura activa y debe asociar el proyecto si faltaba")
+        void shouldNotDuplicateWhenActiveInvoiceExistsForQuotationAndBackfillProject() {
+            testInvoice.setProject(null);
+            testInvoice.setPaymentStatus("PARCIAL");
+            when(invoiceRepository.findByProjectId(completedProject.getId())).thenReturn(Collections.emptyList());
+            when(invoiceRepository.findByQuotationId(quotationId)).thenReturn(List.of(testInvoice));
+            when(invoiceRepository.save(any(InvoiceEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            Optional<InvoiceResponseDTO> result = invoiceService.createInvoiceForCompletedProject(completedProject);
+
+            assertThat(result).isEmpty();
+            assertThat(testInvoice.getProject()).isEqualTo(completedProject);
+            verify(invoiceRepository).save(testInvoice);
+        }
+
+        @Test
+        @DisplayName("Debe generar nueva factura con sufijo si la única factura previa está ANULADA")
+        void shouldCreateNewInvoiceWhenOnlyPreviousInvoiceIsCancelled() {
+            testInvoice.setProject(completedProject);
+            testInvoice.setPaymentStatus("ANULADA");
+            when(invoiceRepository.findByProjectId(completedProject.getId())).thenReturn(List.of(testInvoice));
+            when(invoiceRepository.findByQuotationId(quotationId)).thenReturn(List.of(testInvoice));
+            when(invoiceRepository.existsByCompanyIdAndInvoiceNumber(tenantAId, "FAC-COT-2026-099")).thenReturn(true);
+            when(invoiceRepository.save(any(InvoiceEntity.class))).thenAnswer(inv -> {
+                InvoiceEntity entity = inv.getArgument(0);
+                entity.setId(UUID.randomUUID());
+                return entity;
+            });
+
+            Optional<InvoiceResponseDTO> result = invoiceService.createInvoiceForCompletedProject(completedProject);
+
+            assertThat(result).isPresent();
+            assertThat(result.get().getInvoiceNumber()).startsWith("FAC-COT-2026-099-");
+            assertThat(result.get().getPaymentStatus()).isEqualTo("PENDIENTE");
+            verify(invoiceRepository).save(any(InvoiceEntity.class));
+        }
+
+        @Test
+        @DisplayName("Debe omitir facturación automática si la cotización no está APROBADA")
+        void shouldSkipWhenQuotationNotApproved() {
+            testQuotation.setStatus("BORRADOR");
+
+            Optional<InvoiceResponseDTO> result = invoiceService.createInvoiceForCompletedProject(completedProject);
+
+            assertThat(result).isEmpty();
+            verify(invoiceRepository, never()).save(any());
         }
     }
 }
