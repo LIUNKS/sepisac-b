@@ -1,11 +1,16 @@
 package com.sepisac.backend.config;
 
 import io.github.cdimascio.dotenv.Dotenv;
+import io.github.cdimascio.dotenv.DotenvException;
 import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,14 +29,42 @@ public class DotenvApplicationListener implements ApplicationListener<Applicatio
 
     @Override
     public void onApplicationEvent(ApplicationEnvironmentPreparedEvent event) {
-        Dotenv dotenv = Dotenv.configure()
-                .ignoreIfMissing()
-                .load();
-
-        Map<String, String> entries = new LinkedHashMap<>();
-        dotenv.entries().forEach(entry -> entries.put(entry.getKey(), entry.getValue()));
-
+        Map<String, String> entries = loadDotenvEntries();
         applyProperties(event.getEnvironment(), entries, true);
+    }
+
+    static Map<String, String> loadDotenvEntries() {
+        Map<String, String> entries = new LinkedHashMap<>();
+        try {
+            Dotenv dotenv = Dotenv.configure()
+                    .ignoreIfMissing()
+                    .load();
+            dotenv.entries().forEach(entry -> entries.put(entry.getKey().replace("\uFEFF", ""), entry.getValue()));
+        } catch (DotenvException ex) {
+            Path envPath = Path.of(".env");
+            if (Files.isRegularFile(envPath)) {
+                try {
+                    for (String rawLine : Files.readAllLines(envPath, StandardCharsets.UTF_8)) {
+                        String line = rawLine.replace("\uFEFF", "").trim();
+                        if (line.isEmpty() || line.startsWith("#")) {
+                            continue;
+                        }
+                        int eqIdx = line.indexOf('=');
+                        if (eqIdx > 0) {
+                            String key = line.substring(0, eqIdx).trim();
+                            String val = line.substring(eqIdx + 1).trim();
+                            if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'"))) {
+                                val = val.substring(1, val.length() - 1);
+                            }
+                            entries.put(key, val);
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Fallback silent if unreadable
+                }
+            }
+        }
+        return entries;
     }
 
     static void applyProperties(

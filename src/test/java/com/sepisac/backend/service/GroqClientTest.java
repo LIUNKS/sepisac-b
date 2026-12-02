@@ -100,4 +100,45 @@ class GroqClientTest {
                     assertThat(ex.getMessage()).doesNotContain("gsk_secret_123");
                 });
     }
+
+    @Test
+    @DisplayName("Debe conmutar automáticamente al modelo de respaldo cuando el primario responde HTTP 429")
+    @SuppressWarnings("unchecked")
+    void shouldFallbackToSecondaryModelWhenPrimaryReturns429() throws Exception {
+        HttpClient httpClient = mock(HttpClient.class);
+        HttpResponse<String> rateLimitedResponse = mock(HttpResponse.class);
+        HttpResponse<String> fallbackOkResponse = mock(HttpResponse.class);
+
+        when(rateLimitedResponse.statusCode()).thenReturn(429);
+        when(fallbackOkResponse.statusCode()).thenReturn(200);
+        when(fallbackOkResponse.body()).thenReturn("""
+                {
+                  "choices": [
+                    {
+                      "index": 0,
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "PRJ\u20112026\u2011006 | PEN\u202F9\u202F398,75"
+                      }
+                    }
+                  ]
+                }
+                """);
+
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(rateLimitedResponse, fallbackOkResponse);
+
+        GroqClient client = new GroqClient(
+                "gsk_test_key",
+                "https://api.groq.com/openai/v1/chat/completions",
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+                20000L,
+                httpClient
+        );
+
+        String reply = client.chatCompletion(List.of(Map.of("role", "user", "content", "¿Qué proyectos están en proceso?")));
+        assertThat(reply).isEqualTo("PRJ-2026-006 | PEN 9 398,75");
+    }
 }

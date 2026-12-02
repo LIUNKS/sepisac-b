@@ -261,4 +261,28 @@ class ChatbotServiceTest {
         assertThat(sent.get(7).get("content")).isEqualTo("Pregunta actual");
         assertThat(sent.stream().skip(1).noneMatch(m -> "system".equals(m.get("role")))).isTrue();
     }
+
+    @Test
+    @DisplayName("Debe responder localmente entradas de ruido ('K') o saludos sin consumir tokens de Groq ni BD")
+    void shouldHandleShortNoiseAndGreetingsLocallyWithoutCallingGroq() {
+        UserPrincipal admin = buildUser("ADMIN_EMPRESA", companyAId);
+
+        ChatbotRequestDTO noiseRequest = new ChatbotRequestDTO();
+        noiseRequest.setMessage("K");
+
+        ChatbotResponseDTO noiseResponse = chatbotService.ask(noiseRequest, admin);
+        assertThat(noiseResponse.getModel()).isEqualTo("local-guard");
+        assertThat(noiseResponse.getReply()).contains("No logré entender tu mensaje");
+
+        ChatbotRequestDTO greetingRequest = new ChatbotRequestDTO();
+        greetingRequest.setMessage("Hola");
+
+        ChatbotResponseDTO greetingResponse = chatbotService.ask(greetingRequest, admin);
+        assertThat(greetingResponse.getModel()).isEqualTo("local-guard");
+        assertThat(greetingResponse.getReply()).contains("¡Hola!");
+
+        verifyNoInteractions(groqClient, companyRepository, projectRepository, quotationRepository,
+                invoiceRepository, inventoryItemRepository, machineryEquipmentRepository,
+                employeeRepository, supplierRepository, purchaseOrderRepository);
+    }
 }

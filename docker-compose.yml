@@ -32,6 +32,7 @@ services:
       - MAIL_FROM=${MAIL_FROM:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-20b}
+      - GROQ_FALLBACK_MODEL=${GROQ_FALLBACK_MODEL:-openai/gpt-oss-120b}
       - GROQ_API_URL=${GROQ_API_URL:-https://api.groq.com/openai/v1/chat/completions}
       - JAVA_OPTS=${JAVA_OPTS:--Xms256m -Xmx768m -XX:+UseContainerSupport -XX:+UseG1GC}
     deploy:
